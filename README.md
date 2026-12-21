@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11.18](https://img.shields.io/badge/python-3.11.18-blue.svg)](.python-version)
 
-A pure-ASGI microservices API Gateway built with **FastAPI**, **HTTPX**, **Redis (atomic Lua token-bucket rate limiter + JWT revocation)**, **MongoDB**, and **Docker**. Tiered rate limiting uses static configured per-tier and per-IP quotas; single-worker proxy overhead measured `+44.2 ms` (p50) / `+0.4 ms` (p95) on public routes and `+82.5 ms` (p50) / `+110.9 ms` (p95) on JWT+revocation+dual-limiter protected routes over direct upstream calls on the baseline host (see [`load/BASELINE.md`](load/BASELINE.md)).
+A pure-ASGI microservices API Gateway built with **FastAPI**, **HTTPX**, **Redis (atomic Lua token-bucket rate limiter, JWT revocation, edge Idempotency-Key)**, **Apache Kafka (KRaft event bus)**, **Celery priority workers**, **MongoDB**, and **Docker**. Tiered rate limiting uses static configured per-tier and per-IP quotas; single-worker proxy overhead measured `+44.2 ms` (p50) / `+0.4 ms` (p95) on public routes and `+82.5 ms` (p50) / `+110.9 ms` (p95) on JWT+revocation+dual-limiter protected routes over direct upstream calls on the baseline host (see [`load/BASELINE.md`](load/BASELINE.md)).
 
 ---
 
@@ -25,7 +25,8 @@ Client (Web / Mobile / Locust)
      │  6. JWT Validation + Denylist & Cutoff Check          ──► 401  │
      │  7. Per-Method RBAC Policy Check (default-deny)       ──► 403  │
      │  8. Per-User Tier Rate Limiter                        ──► 429  │
-     │  9. Streaming Proxy (Breaker + Bulkhead + Retries + Limits;    │
+     │  9. Edge Idempotency-Key Deduplication (POST/PUT/PATCH) ──► 409│
+     │ 10. Streaming Proxy (Breaker + Bulkhead + Retries + Limits;    │
      │     strip hop-by-hop & inbound identity; inject forwarding,    │
      │     trace, X-User-Id/Role, X-Internal-Auth; stream raw bytes)  │
      └──────────────────────────────┬─────────────────────────────────┘
@@ -38,7 +39,14 @@ Client (Web / Mobile / Locust)
 │  :5054   │  │  :5051   │           │  :5052    │     │   :5053   │
 └────┬─────┘  └────┬─────┘           └─────┬─────┘     └─────┬─────┘
      │             │                       │                 │
-     └─────────────┴─────────────┬─────────┴─────────────────┘
+     │             │                       │  ▲  Outbox /    │
+     │             │                       ▼  │  Kafka       ▼
+     │             │                 ┌────────┴──────────────────┐
+     │             │                 │   Apache Kafka (:9092)    │
+     │             │                 │   + Celery order-worker   │
+     │             │                 │   (orders.priority/.std)  │
+     │             │                 └────────┬──────────────────┘
+     └─────────────┴─────────────┬────────────┘
                                  ▼
                        ┌──────────────────┐
                        │     MONGODB      │
@@ -65,9 +73,9 @@ All custom gateway middlewares are pure ASGI (`__init__(app)` / `async def __cal
 ├── services/                  # Parameterized create_app() microservices (auth, user, product, order)
 │   ├── auth-service/          # User registration, login lockout, JWT & refresh rotation
 │   ├── user-service/          # User service
-│   ├── product-service/       # Product catalog service
-│   └── order-service/         # Ownership-enforced order service
-├── shared/                    # Shared JWT, secrets validation, logging, Mongo retry, PID-1 uvicorn runner
+│   ├── product-service/       # Product catalog, atomic stock reservation & fencing Kafka consumer
+│   └── order-service/         # Order Saga API, transactional outbox & Celery priority workers
+├── shared/                    # Shared JWT, secrets, logging, Mongo retry, Saga events & Outbox relay
 ├── mongo-init/                # Least-privilege MongoDB application user creation
 ├── load/                      # Locust SLA-gated load scenarios, docs, and hardware baseline
 └── tests/                     # Layered unit (default), integration (Redis+Mongo), and Compose e2e suites
@@ -352,6 +360,15 @@ All proxy exceptions pass through a single mapper (`gateway/proxy/resilience.py`
 
 ---
 
+## 🔄 Edge Idempotency & Distributed Order Saga (Kafka + Celery)
+
+- **Edge `Idempotency-Key` Middleware ([`gateway/middleware/idempotency.py`](gateway/middleware/idempotency.py)):** Mutating requests (`POST`, `PUT`, `PATCH`) carrying `Idempotency-Key` use an atomic Redis state machine scoped per actor + method + route: concurrent duplicates return `409 Conflict`, mismatched request body digests return `422 Unprocessable Entity`, transient `5xx` errors release the lock for safe retries, and completed deterministic responses replay cached status/headers/body with `X-Idempotency-Replayed: true`. Requests without `Idempotency-Key` pass through with zero body buffering.
+- **Transactional Outbox & Event Bus ([`shared/saga_events.py`](shared/saga_events.py)):** Domain mutations in `order-service` and `product-service` persist outbox records alongside state updates (`outbox` collection) and flush asynchronously to Apache Kafka (`orders.events`, keyed by `order_id`) with exponential retry backoff across broker outages.
+- **Atomic Inventory & Monotonic Fencing Tokens ([`services/product-service/main.py`](services/product-service/main.py)):** Consumes `order.created`, decrements product `stock` atomically (`stock >= quantity`) via `find_one_and_update`, mints a monotonic `fence_token`, and prevents duplicate event processing via `processed_events` unique index (`0` over-allocations).
+- **Tier-Routed Celery Payment & Compensating Expiry ([`services/order-service/celery_worker.py`](services/order-service/celery_worker.py)):** `inventory.reserved` triggers payment and delayed TTL expiry (`countdown=ORDER_RESERVATION_TTL_SEC`) tasks routed by gateway-verified `X-User-Role` onto **`orders.priority`** (`premium`/`admin`) vs. **`orders.standard`** (`free`). Unique charge ledger (`payments.order_id`) guarantees `0` double charges, stale `fence_token` workers abort safely, and expiry/exhausted retries emit `inventory.release_requested` to restore stock atomically. Inspect live Saga progression via `GET /api/orders/{order_ref}/events`.
+
+---
+
 ## 🧪 Linting, Testing, Load Testing & CI
 
 Tests are split into three isolated layers (see [`tests/README.md`](tests/README.md)) plus a separate Locust package in [`load/README.md`](load/README.md):
@@ -403,7 +420,7 @@ Dependabot (`.github/dependabot.yml`) tracks weekly updates across `github-actio
 
 ## 📋 Status and Limitations
 
-- **Verified test counts & coverage:** 107 unit tests / 5 integration tests / 4 Compose E2E tests (`84.70%` line+branch coverage on `gateway` + `shared`; passes in parallel `-n 4`, reversed order, and multiple `--randomly-seed` orders; 7/7 manual mutation checks caught). See [`tests/README.md`](tests/README.md) for per-module coverage and known gaps.
+- **Verified test counts & coverage:** 113 unit tests (including chaos fault-injection) / 5 integration tests / 4 Compose E2E tests (`81.15%` combined line+branch coverage across `gateway`, `shared`, and `services`; passes in parallel `-n 4`, reversed order, and multiple `--randomly-seed` orders; 7/7 manual mutation checks caught). See [`tests/README.md`](tests/README.md) for per-module coverage and known gaps.
 - **Measured performance:** Single-worker benchmarks & Locust scenarios are documented in [`load/BASELINE.md`](load/BASELINE.md) (Windows Docker Desktop numbers are indicative only; steady-state load runs `14.28` req/s, `81.0 ms` API p95, `0%` errors).
 - **Single-node / single-worker assumptions:** Base `docker-compose.yml` runs 1 worker per service without edge TLS termination, horizontal auto-scaling, or sentinel/cluster failover; multi-worker gateway deployments share Redis rate-limit/revocation state while upstream circuit breakers remain per-process.
 - **Known gaps & deliberate exclusions:** HTTP `Upgrade` / WebSockets are rejected (`426`); downstream request/response payload schemas are not merged into gateway OpenAPI; rate limiting uses static configured per-tier/IP token-bucket capacities (`RATE_LIMIT_FAIL_MODE_GENERAL=open` by default, while auth & revocation fail `closed`).

@@ -5,6 +5,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from middleware.idempotency import (
+    IDEMPOTENCY_ENABLED,
+    IDEMPOTENCY_FAIL_MODE,
+    IDEMPOTENCY_LOCK_TTL_SEC,
+    IDEMPOTENCY_MAX_KEY_LEN,
+    IDEMPOTENCY_TTL_SEC,
+)
 from middleware.rate_limiter import (
     AUTH_RATE_LIMIT_CAPACITY,
     AUTH_RATE_LIMIT_WINDOW_SEC,
@@ -96,6 +103,11 @@ class GatewaySettings:
     trusted_proxy_hops: int = TRUSTED_PROXY_HOPS
     max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES
     redis_key_prefix: str = ""
+    idempotency_enabled: bool = IDEMPOTENCY_ENABLED
+    idempotency_ttl_sec: int = IDEMPOTENCY_TTL_SEC
+    idempotency_lock_ttl_sec: int = IDEMPOTENCY_LOCK_TTL_SEC
+    idempotency_fail_mode: str = IDEMPOTENCY_FAIL_MODE
+    idempotency_max_key_len: int = IDEMPOTENCY_MAX_KEY_LEN
 
     def __post_init__(self) -> None:
         if self.cors_allow_credentials and "*" in self.cors_allowed_origins:

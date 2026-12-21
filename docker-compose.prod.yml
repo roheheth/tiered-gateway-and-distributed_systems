@@ -83,6 +83,29 @@ services:
           cpus: "1.0"
           memory: 512M
 
+  order-worker:
+    build: !reset null
+    pull_policy: if_not_present
+    read_only: true
+    cap_drop: !override
+      - ALL
+    security_opt: !override
+      - no-new-privileges:true
+    logging: *logging-default
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  kafka:
+    logging: *logging-default
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 640M
+
   redis:
     logging: *logging-default
     deploy:

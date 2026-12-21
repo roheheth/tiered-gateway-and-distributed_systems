@@ -22,6 +22,7 @@ for _path in (str(PROJECT_ROOT), GATEWAY_DIR):
 os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(48))
 os.environ.setdefault("INTERNAL_AUTH_SECRET", secrets.token_urlsafe(48))
 os.environ.setdefault("PASSWORD_PEPPER", secrets.token_urlsafe(32))
+os.environ.setdefault("BCRYPT_COST_FACTOR", "4")
 os.environ.setdefault("REDIS_URL", f"redis://:{secrets.token_urlsafe(16)}@127.0.0.1:6379/15")
 os.environ.setdefault(
     "MONGO_URI",

@@ -61,6 +61,7 @@ def _live_inprocess_gateway(app_obj):
 async def test_middleware_order_and_no_basehttp_middleware(
     gateway_factory, fake_upstream, monkeypatch
 ):
+    from middleware.idempotency import IdempotencyMiddleware
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.middleware.cors import CORSMiddleware
 
@@ -75,6 +76,7 @@ async def test_middleware_order_and_no_basehttp_middleware(
         gw_asgi.AuthenticationMiddleware,
         gw_asgi.AuthorizationMiddleware,
         gw_asgi.UserRateLimiterMiddleware,
+        IdempotencyMiddleware,
         gw_asgi.ProxyDispatchMiddleware,
     ]
     for cls in classes:
@@ -105,6 +107,7 @@ async def test_middleware_order_and_no_basehttp_middleware(
         "Authentication",
         "Authorization",
         "UserRateLimiter",
+        "Idempotency",
         "Proxy",
     ]
     assert len(fake_upstream.received_requests) == 1

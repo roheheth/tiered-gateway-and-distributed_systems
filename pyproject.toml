@@ -30,10 +30,13 @@ user-service = [
 product-service = [
     "motor>=3.7.1,<4",
     "pymongo>=4.20.2,<5",
+    "aiokafka>=0.11.0,<1",
 ]
 order-service = [
     "motor>=3.7.1,<4",
     "pymongo>=4.20.2,<5",
+    "aiokafka>=0.11.0,<1",
+    "celery[redis]>=5.4.0,<6",
 ]
 
 [dependency-groups]
@@ -53,6 +56,8 @@ test = [
     "redis>=8.2.0,<9",
     "motor>=3.7.1,<4",
     "pymongo>=4.20.2,<5",
+    "aiokafka>=0.11.0,<1",
+    "celery[redis]>=5.4.0,<6",
     "coverage[toml]>=7.0,<8",
     "PyYAML>=6.0,<7",
 ]

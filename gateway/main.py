@@ -32,6 +32,7 @@ from middleware.asgi import (
     SecurityHeadersMiddleware,
     UserRateLimiterMiddleware,
 )
+from middleware.idempotency import IdempotencyMiddleware
 from middleware.rate_limiter import LUA_TOKEN_BUCKET, circuit_breaker, rate_limit_script
 from proxy.resilience import UpstreamRegistry, upstream_registry
 from routes.openapi_spec import build_openapi_schema
@@ -146,7 +147,7 @@ def create_app(
             content={"detail": jsonable_encoder(sanitized), "request_id": req_id},
         )
 
-    # Pure ASGI Middleware Pipeline (added inner -> outer; runtime order is 1 -> 9):
+    # Pure ASGI Middleware Pipeline (added inner -> outer; runtime order is 1 -> 10):
     # 1. RequestContextAndErrorBoundaryMiddleware (Request ID, Trace Context, JSON Logging, 500 Boundary)
     # 2. CORSMiddleware
     # 3. SecurityHeadersMiddleware
@@ -155,8 +156,10 @@ def create_app(
     # 6. AuthenticationMiddleware
     # 7. AuthorizationMiddleware
     # 8. UserRateLimiterMiddleware
-    # 9. ProxyDispatchMiddleware (built-ins -> FastAPI; proxy routes -> streaming forwarder)
+    # 9. IdempotencyMiddleware (edge Idempotency-Key deduplication for mutating routes)
+    # 10. ProxyDispatchMiddleware (built-ins -> FastAPI; proxy routes -> streaming forwarder)
     app_inst.add_middleware(ProxyDispatchMiddleware)
+    app_inst.add_middleware(IdempotencyMiddleware)
     app_inst.add_middleware(UserRateLimiterMiddleware)
     app_inst.add_middleware(AuthorizationMiddleware)
     app_inst.add_middleware(AuthenticationMiddleware)
