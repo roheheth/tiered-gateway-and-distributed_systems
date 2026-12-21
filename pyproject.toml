@@ -64,7 +64,7 @@ test = [
 dev = [
     { include-group = "test" },
     "ruff==0.17.6",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "pip-audit==2.10.1",
     "pre-commit==4.7.0",
     "python-dotenv==1.2.4",
